@@ -281,7 +281,7 @@ async function getDirectSignedUrl(ctx, storageCfg, baseUrl, strPath, urlType, op
   return await getSignedUrl(getS3Client(storageCfg), command, options);
   //extra query params cause SignatureDoesNotMatch
   //https://stackoverflow.com/questions/55503009/amazon-s3-signature-does-not-match-when-extra-query-params-ga-added-in-url
-  // return utils.changeOnlyOfficeUrl(url, strPath, optFilename);
+  // return utils.changeOmnidocUrl(url, strPath, optFilename);
 }
 
 function needServeStatic() {

@@ -43,8 +43,6 @@ const sqlBase = require('./databaseConnectors/baseConnector');
 const utilsDocService = require('./utilsDocService');
 const docsCoServer = require('./DocsCoServer');
 const taskResult = require('./taskresult');
-const wopiUtils = require('./wopiUtils');
-const wopiClient = require('./wopiClient');
 const utils = require('./../../Common/sources/utils');
 const constants = require('./../../Common/sources/constants');
 const commonDefines = require('./../../Common/sources/commondefines');
@@ -381,13 +379,6 @@ function changeFormatByOrigin(ctx, row, format) {
   if (originFormat && constants.AVS_OFFICESTUDIO_FILE_UNKNOWN !== originFormat) {
     if (tenAssemblyFormatAsOrigin) {
       format = originFormat;
-    } else {
-      //for wopi always save origin
-      const userAuthStr = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, row.callback);
-      const wopiParams = wopiClient.parseWopiCallback(ctx, userAuthStr, row.callback);
-      if (wopiParams) {
-        format = originFormat;
-      }
     }
   }
   return format;
@@ -662,7 +653,7 @@ function* commandSendMailMerge(ctx, cmd, outputData) {
   if (completeParts && !isJson) {
     isErr = true;
     const getRes = yield docsCoServer.getCallback(ctx, cmd.getDocId(), cmd.getUserIndex());
-    if (getRes && !getRes.wopiParams) {
+    if (getRes) {
       mailMergeSend.setUrl(getRes.server.href);
       mailMergeSend.setBaseUrl(getRes.baseUrl);
       //we change JsonKey and SaveKey, a new key is needed because a part is done in one conversion, and json is always needed
@@ -672,8 +663,6 @@ function* commandSendMailMerge(ctx, cmd, outputData) {
       const queueData = getSaveTask(ctx, cmd);
       yield* docsCoServer.addTask(queueData, constants.QUEUE_PRIORITY_LOW);
       isErr = false;
-    } else if (getRes.wopiParams) {
-      ctx.logger.warn('commandSendMailMerge unexpected with wopi');
     }
   }
   if (isErr) {
@@ -692,13 +681,10 @@ const commandSfctByCmd = co.wrap(function* (ctx, cmd, opt_priority, opt_expirati
   }
   if (opt_initShardKey) {
     ctx.setShardKey(sqlBase.DocumentAdditional.prototype.getShardKey(row.additional));
-    ctx.setWopiSrc(sqlBase.DocumentAdditional.prototype.getWopiSrc(row.additional));
   }
   yield* addRandomKeyTaskCmd(ctx, cmd);
   addPasswordToCmd(ctx, cmd, row.password, row.change_id);
   addOriginFormat(ctx, cmd, row);
-  const userAuthStr = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, row.callback);
-  cmd.setWopiParams(wopiClient.parseWopiCallback(ctx, userAuthStr, row.callback));
   cmd.setOutputFormat(changeFormatByOrigin(ctx, row, cmd.getOutputFormat()));
   cmd.appendJsonParams(getOpenedAtJSONParams(row));
   const queueData = getSaveTask(ctx, cmd);
@@ -950,7 +936,7 @@ function* commandSetPassword(ctx, conn, cmd, outputData) {
       }
     }
   }
-  //https://github.com/ONLYOFFICE/web-apps/blob/4a7879b4f88f315fe94d9f7d97c0ed8aa9f82221/apps/documenteditor/main/app/controller/Main.js#L1652
+  //https://github.com/OMNIDOC/web-apps/blob/4a7879b4f88f315fe94d9f7d97c0ed8aa9f82221/apps/documenteditor/main/app/controller/Main.js#L1652
   //this.appOptions.isPasswordSupport = this.appOptions.isEdit && this.api.asc_isProtectionSupport() && (this.permissions.protect!==false);
   const isPasswordSupport = tenOpenProtectedFile && !conn.user?.view && false !== conn.permissions?.protect;
   ctx.logger.debug(
@@ -1054,13 +1040,12 @@ const commandSfcCallback = co.wrap(function* (ctx, cmd, isSfcm, isEncrypted) {
     const forceSaveUserId = forceSave ? forceSave.getAuthorUserId() : undefined;
     const forceSaveUserIndex = forceSave ? forceSave.getAuthorUserIndex() : undefined;
     const callbackUserIndex = forceSaveUserIndex || 0 === forceSaveUserIndex ? forceSaveUserIndex : userLastChangeIndex;
-    let uri, baseUrl, wopiParams, lastOpenDate;
+    let uri, baseUrl, lastOpenDate;
     const selectRes = yield taskResult.select(ctx, docId);
     const row = selectRes.length > 0 ? selectRes[0] : null;
     if (row) {
       if (row.callback) {
         uri = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, row.callback, callbackUserIndex);
-        wopiParams = wopiClient.parseWopiCallback(ctx, uri, row.callback);
       }
       if (row.baseurl) {
         baseUrl = row.baseurl;
@@ -1192,22 +1177,7 @@ const commandSfcCallback = co.wrap(function* (ctx, cmd, isSfcm, isEncrypted) {
             isSfcmSuccess = true;
           } else {
             try {
-              if (wopiParams) {
-                if (outputSfc.getUrl()) {
-                  if (forceSaveType === commonDefines.c_oAscForceSaveTypes.Form) {
-                    yield processWopiSaveAs(ctx, cmd);
-                    replyStr = JSON.stringify({error: 0});
-                  } else {
-                    const isAutoSave =
-                      forceSaveType !== commonDefines.c_oAscForceSaveTypes.Button && forceSaveType !== commonDefines.c_oAscForceSaveTypes.Form;
-                    replyStr = yield processWopiPutFile(ctx, docId, wopiParams, savePathDoc, userLastChangeId, true, isAutoSave, false);
-                  }
-                } else {
-                  replyStr = JSON.stringify({error: 1, descr: 'wopi: no file'});
-                }
-              } else {
-                replyStr = yield docsCoServer.sendServerRequest(ctx, uri, outputSfc, checkAndFixAuthorizationLength);
-              }
+              replyStr = yield docsCoServer.sendServerRequest(ctx, uri, outputSfc, checkAndFixAuthorizationLength);
               const replyData = docsCoServer.parseReplyData(ctx, replyStr);
               isSfcmSuccess = replyData && commonDefines.c_oAscServerCommandErrors.NoError == replyData.error;
               if (replyData && commonDefines.c_oAscServerCommandErrors.NoError != replyData.error) {
@@ -1236,15 +1206,7 @@ const commandSfcCallback = co.wrap(function* (ctx, cmd, isSfcm, isEncrypted) {
             updateMask.status = updateIfTask.status;
             updateMask.statusInfo = updateIfTask.statusInfo;
             try {
-              if (wopiParams) {
-                if (outputSfc.getUrl()) {
-                  replyStr = yield processWopiPutFile(ctx, docId, wopiParams, savePathDoc, userLastChangeId, !notModified, false, true);
-                } else {
-                  replyStr = JSON.stringify({error: 1, descr: 'wopi: no file'});
-                }
-              } else {
-                replyStr = yield docsCoServer.sendServerRequest(ctx, uri, outputSfc, checkAndFixAuthorizationLength);
-              }
+              replyStr = yield docsCoServer.sendServerRequest(ctx, uri, outputSfc, checkAndFixAuthorizationLength);
             } catch (err) {
               ctx.logger.error('sendServerRequest error: url = %s;data = %j %s', uri, outputSfc, err.stack);
               const retryHttpStatus = new MultiRange(tenCallbackBackoffOptions.httpStatus);
@@ -1325,8 +1287,6 @@ const commandSfcCallback = co.wrap(function* (ctx, cmd, isSfcm, isEncrypted) {
         if (docsCoServer.getIsPreStop() && docsCoServer?.editorStatProxy?.deleteKey) {
           yield docsCoServer.editorStatProxy.deleteKey(docId);
         }
-        //to unlock wopi file
-        yield docsCoServer.unlockWopiDoc(ctx, docId, callbackUserIndex);
         //cleanupRes can be false in case of simultaneous opening. it is OK
         const cleanupRes = yield cleanupCacheIf(ctx, updateMask);
         ctx.logger.debug('storeForgotten cleanupRes=%s', cleanupRes);
@@ -1361,32 +1321,6 @@ const commandSfcCallback = co.wrap(function* (ctx, cmd, isSfcm, isEncrypted) {
   ctx.logger.debug('End commandSfcCallback');
   return replyStr;
 });
-function* processWopiPutFile(ctx, docId, wopiParams, savePathDoc, userLastChangeId, isModifiedByUser, isAutosave, isExitSave) {
-  let res = '{"error": 1}';
-  const metadata = yield storage.headObject(ctx, savePathDoc);
-  const streamObj = yield storage.createReadStream(ctx, savePathDoc);
-  const postRes = yield wopiClient.putFile(
-    ctx,
-    wopiParams,
-    null,
-    streamObj.readStream,
-    metadata.ContentLength,
-    userLastChangeId,
-    isModifiedByUser,
-    isAutosave,
-    isExitSave
-  );
-  if (postRes) {
-    res = '{"error": 0}';
-    const body = wopiClient.parsePutFileResponse(ctx, postRes);
-    //collabora nexcloud connector
-    if (body?.LastModifiedTime) {
-      const lastModifiedTimeInfo = wopiClient.getWopiModifiedMarker(wopiParams, body.LastModifiedTime);
-      yield commandOpenStartPromise(ctx, docId, undefined, lastModifiedTimeInfo);
-    }
-  }
-  return res;
-}
 function* commandSendMMCallback(ctx, cmd) {
   const docId = cmd.getDocId();
   ctx.logger.debug('Start commandSendMMCallback');
@@ -1683,9 +1617,6 @@ function getPrintFileUrl(ctx, docId, baseUrl, filename) {
     if (ctx.shardKey) {
       res += `&${constants.SHARD_KEY_API_NAME}=${encodeURIComponent(ctx.shardKey)}`;
     }
-    if (ctx.wopiSrc) {
-      res += `&${constants.SHARD_KEY_WOPI_NAME}=${encodeURIComponent(ctx.wopiSrc)}`;
-    }
     if (ctx.userSessionId) {
       res += `&${constants.USER_SESSION_ID_NAME}=${encodeURIComponent(ctx.userSessionId)}`;
     }
@@ -1796,21 +1727,6 @@ exports.downloadFile = function (req, res) {
         } else if (decoded.url && -1 !== tenDownloadFileAllowExt.indexOf(decoded.fileType)) {
           url = decoded.url;
           isInJwtToken = true;
-        } else if (wopiClient.isWopiJwtToken(decoded)) {
-          if (decoded.fileInfo.Size === 0) {
-            //editnew case
-            fromTemplate = pathModule.extname(decoded.fileInfo.BaseFileName).substring(1);
-          } else {
-            ({url, headers} = yield wopiUtils.getWopiFileUrl(ctx, decoded.fileInfo, decoded.userAuth));
-            const filterStatus = yield wopiClient.checkIpFilter(ctx, url);
-            if (0 === filterStatus) {
-              //todo false? (true because it passed checkIpFilter for wopi)
-              //todo use directIfIn
-              isInJwtToken = true;
-            } else {
-              errorDescription = 'access deny';
-            }
-          }
         } else if (!tenTokenEnableBrowser) {
           //todo token required
           if (decoded.url) {
@@ -1936,7 +1852,6 @@ exports.saveFromChanges = function (ctx, docId, statusInfo, optFormat, opt_userI
         }
         if (opt_initShardKey) {
           ctx.setShardKey(sqlBase.DocumentAdditional.prototype.getShardKey(row.additional));
-          ctx.setWopiSrc(sqlBase.DocumentAdditional.prototype.getWopiSrc(row.additional));
         }
         const cmd = new commonDefines.InputCommand();
         cmd.setCommand('sfc');
@@ -1948,8 +1863,6 @@ exports.saveFromChanges = function (ctx, docId, statusInfo, optFormat, opt_userI
         cmd.appendJsonParams(getOpenedAtJSONParams(row));
         //todo lang and region are different
         cmd.setLCID(opt_userLcid);
-        const userAuthStr = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, row.callback);
-        cmd.setWopiParams(wopiClient.parseWopiCallback(ctx, userAuthStr, row.callback));
         addPasswordToCmd(ctx, cmd, row && row.password, row && row.change_id);
         addOriginFormat(ctx, cmd, row);
         yield* addRandomKeyTaskCmd(ctx, cmd);
@@ -1973,31 +1886,6 @@ exports.saveFromChanges = function (ctx, docId, statusInfo, optFormat, opt_userI
     }
   });
 };
-
-async function processWopiSaveAs(ctx, cmd) {
-  let res;
-  const info = await docsCoServer.getCallback(ctx, cmd.getDocId(), cmd.getUserIndex());
-  // info.wopiParams is null if it is not wopi
-  if (info?.wopiParams) {
-    const suggestedExt = `.${formatChecker.getStringFromFormat(cmd.getOutputFormat())}`;
-    const suggestedTarget = cmd.getSaveAsPath();
-    const storageFilePath = `${cmd.getDocId()}${cmd.getSaveKey()}/${cmd.getOutputPath()}`;
-    const stream = await storage.createReadStream(ctx, storageFilePath);
-    const {wopiSrc, access_token} = info.wopiParams.userAuth;
-    res = await wopiClient.putRelativeFile(
-      ctx,
-      wopiSrc,
-      access_token,
-      null,
-      stream.readStream,
-      stream.contentLength,
-      suggestedExt,
-      suggestedTarget,
-      false
-    );
-  }
-  return {res, wopiParams: info?.wopiParams};
-}
 exports.receiveTask = function (data, ack) {
   return co(function* () {
     const ctx = new operationContext.Context();
@@ -2024,47 +1912,8 @@ exports.receiveTask = function (data, ack) {
           };
           if ('open' === command || 'reopen' === command) {
             yield getOutputData(ctx, cmd, outputData, cmd.getDocId(), null, additionalOutput);
-            //wopi from TemplateSource
-            if (additionalOutput.row) {
-              const row = additionalOutput.row;
-              const userAuthStr = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, row.callback);
-              const wopiParams = wopiClient.parseWopiCallback(ctx, userAuthStr, row.callback);
-              if (wopiParams?.commonInfo?.fileInfo?.TemplateSource) {
-                ctx.logger.debug('receiveTask: save document opened from TemplateSource');
-                //todo
-                //no need to wait to open file faster
-                void docsCoServer.startForceSave(
-                  ctx,
-                  cmd.getDocId(),
-                  commonDefines.c_oAscForceSaveTypes.Timeout,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  row.baseurl,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  undefined,
-                  cmd.getExternalChangeInfo()
-                );
-              }
-            }
           } else if ('save' === command || 'savefromorigin' === command) {
-            const status = yield getOutputData(ctx, cmd, outputData, cmd.getDocId() + cmd.getSaveKey(), null, additionalOutput);
-            if (commonDefines.FileStatus.Ok === status && (cmd.getSaveAsPath() || cmd.getIsSaveAs())) {
-              //todo in case of wopi no need to send url. send it to avoid stubs in sdk
-              const saveAsRes = yield processWopiSaveAs(ctx, cmd);
-              if (!saveAsRes.res && saveAsRes.wopiParams) {
-                outputData.setStatus('err');
-                outputData.setData(constants.CONVERT);
-                additionalOutput.needUrlKey = null;
-              }
-            }
+            yield getOutputData(ctx, cmd, outputData, cmd.getDocId() + cmd.getSaveKey(), null, additionalOutput);
           } else if ('sfcm' === command) {
             yield commandSfcCallback(ctx, cmd, true);
           } else if ('sfc' === command) {

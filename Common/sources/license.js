@@ -41,25 +41,26 @@ exports.readLicense = async function () {
   const c_LR = constants.LICENSE_RESULT;
   const now = new Date();
   const startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)); //first day of current month
+  const endDate = new Date(Date.UTC(now.getUTCFullYear() + 100, 11, 31)); // far future
   return [
     {
-      count: 1,
+      count: 8,
       type: c_LR.Success,
-      packageType: constants.PACKAGE_TYPE_OS,
-      mode: constants.LICENSE_MODE.None,
-      branding: false,
-      connections: constants.LICENSE_CONNECTIONS,
-      connectionsView: constants.LICENSE_CONNECTIONS,
-      customization: false,
-      advancedApi: false,
+      packageType: constants.PACKAGE_TYPE_D,
+      mode: constants.LICENSE_MODE.Developer,
+      branding: true,
+      connections: 9999,
+      connectionsView: 9999,
+      customization: true,
+      advancedApi: true,
       usersCount: 0,
       usersViewCount: 0,
       usersExpire: constants.LICENSE_EXPIRE_USERS_ONE_DAY,
-      hasLicense: false,
+      hasLicense: true,
       buildDate: oBuildDate,
       startDate,
-      endDate: null,
-      customerId: '',
+      endDate,
+      customerId: 'custom-build',
       alias: '',
       multitenancy: false
     },
@@ -67,4 +68,4 @@ exports.readLicense = async function () {
   ];
 };
 
-exports.packageType = constants.PACKAGE_TYPE_OS;
+exports.packageType = constants.PACKAGE_TYPE_D;

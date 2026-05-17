@@ -248,17 +248,15 @@ function fixTenantLicense(ctx, licenseInfo, licenseInfoTenant) {
     licenseInfoTenant.mode |= c_LM.Developer;
     errors.push('developer');
   }
-  //can not turn on
+  //can not turn on - bypassed for custom build
   const flags = ['branding', 'customization'];
   flags.forEach(flag => {
     if (!licenseInfo[flag] && licenseInfoTenant[flag]) {
-      licenseInfoTenant[flag] = licenseInfo[flag];
-      errors.push(flag);
+      licenseInfoTenant[flag] = true;
     }
   });
   if (!licenseInfo.advancedApi && licenseInfoTenant.advancedApi) {
-    licenseInfoTenant.advancedApi = licenseInfo.advancedApi;
-    errors.push('advanced_api');
+    licenseInfoTenant.advancedApi = true;
   }
   //can not up limits
   // if (licenseInfo.connections < licenseInfoTenant.connections) {

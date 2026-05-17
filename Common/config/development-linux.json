@@ -13,9 +13,6 @@
       "folderPath": "../App_Data"
     }
   },
-  "wopi": {
-    "enable": true
-  },
   "services": {
     "CoAuthoring": {
       "server": {

@@ -13,9 +13,6 @@
       "folderPath": "../App_Data"
     }
   },
-  "wopi": {
-    "enable": true
-  },
   "services": {
     "CoAuthoring": {
       "server": {
@@ -57,7 +54,7 @@
         "type": "mysql",
         "dbPort": 3306,
         "dbUser": "root",
-        "dbPass": "onlyoffice"
+        "dbPass": "omnidoc"
       },
       "request-filtering-agent": {
         "allowPrivateIPAddress": true,

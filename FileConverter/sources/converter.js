@@ -48,7 +48,6 @@ const storage = require('./../../Common/sources/storage/storage-base');
 const utils = require('./../../Common/sources/utils');
 const constants = require('./../../Common/sources/constants');
 const baseConnector = require('../../DocService/sources/databaseConnectors/baseConnector');
-const wopiUtils = require('./../../DocService/sources/wopiUtils');
 const taskResult = require('./../../DocService/sources/taskresult');
 const statsDClient = require('./../../Common/sources/statsdclient');
 const queueService = require('./../../Common/sources/taskqueueRabbitMQ');
@@ -1202,7 +1201,7 @@ function* ExecuteTask(ctx, task) {
   dataConvert.fileTo = fileTo ? path.join(tempDirs.result, fileTo) : '';
   const builderParams = cmd.getBuilderParams();
   const authorProps = {lastModifiedBy: null, modified: null};
-  let isInJwtToken = cmd.getWithAuthorization();
+  const isInJwtToken = cmd.getWithAuthorization();
   error = yield* isUselessConvertion(ctx, task, cmd);
   if (constants.NO_ERROR !== error) {
     ctx.logger.error('constants.NO_ERROR !== error', error);
@@ -1210,18 +1209,10 @@ function* ExecuteTask(ctx, task) {
     const format = cmd.getFormat();
     dataConvert.fileFrom = path.join(tempDirs.source, dataConvert.key + '.' + format);
     if (utils.checkPathTraversal(ctx, dataConvert.key, tempDirs.source, dataConvert.fileFrom)) {
-      let url = cmd.getUrl();
-      let withAuthorization = cmd.getWithAuthorization();
+      const url = cmd.getUrl();
+      const withAuthorization = cmd.getWithAuthorization();
       let headers;
       let fileSize;
-      const wopiParams = cmd.getWopiParams();
-      if (wopiParams) {
-        withAuthorization = false;
-        isInJwtToken = true;
-        const fileInfo = wopiParams.commonInfo?.fileInfo;
-        fileSize = fileInfo?.Size;
-        ({url, headers} = yield wopiUtils.getWopiFileUrl(ctx, fileInfo, wopiParams.userAuth));
-      }
       if (undefined === fileSize || fileSize > 0) {
         error = yield* downloadFile(ctx, url, dataConvert.fileFrom, withAuthorization, isInJwtToken, headers);
       }
@@ -1277,8 +1268,7 @@ function* ExecuteTask(ctx, task) {
       task.getFromChanges() &&
       constants.AVS_OFFICESTUDIO_FILE_OTHER_OOXML !== dataConvert.formatTo &&
       !formatChecker.isOOXFormat(dataConvert.formatTo) &&
-      !formatChecker.isBrowserEditorFormat(dataConvert.formatTo) &&
-      !cmd.getWopiParams();
+      !formatChecker.isBrowserEditorFormat(dataConvert.formatTo);
     if (canRollback) {
       ctx.logger.warn(
         'rollback to save changes to ooxml. See assemblyFormatAsOrigin param. formatTo=%s',

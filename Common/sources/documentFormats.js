@@ -52,7 +52,7 @@ let cache = null;
 
 /**
  * Load and parse all formats from JSON file (with caching)
- * @param {string} filePath - Full path to onlyoffice-docs-formats.json
+ * @param {string} filePath - Full path to omnidoc-docs-formats.json
  * @returns {Promise<Object>} Map of category -> extensions array
  */
 async function getAllFormats(filePath) {

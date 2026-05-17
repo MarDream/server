@@ -42,7 +42,6 @@ const constants = require('./../../Common/sources/constants');
 const commonDefines = require('./../../Common/sources/commondefines');
 const docsCoServer = require('./DocsCoServer');
 const canvasService = require('./canvasservice');
-const wopiClient = require('./wopiClient');
 const storage = require('./../../Common/sources/storage/storage-base');
 const formatChecker = require('./../../Common/sources/formatchecker');
 const statsDClient = require('./../../Common/sources/statsdclient');
@@ -51,7 +50,7 @@ const operationContext = require('./../../Common/sources/operationContext');
 const sqlBase = require('./databaseConnectors/baseConnector');
 const utilsDocService = require('./utilsDocService');
 
-const cfgTokenEnableBrowser = config.get('services.CoAuthoring.token.enable.browser');
+const _cfgTokenEnableBrowser = config.get('services.CoAuthoring.token.enable.browser');
 
 const CONVERT_ASYNC_DELAY = 1000;
 
@@ -414,7 +413,7 @@ function convertRequest(req, res, isJson) {
         cmd.setTitle(path.basename(params.title, path.extname(params.title)) + '.' + outputExt);
       }
       let async = typeof params.async === 'string' ? 'true' == params.async : params.async;
-      if (async && !req.query[constants.SHARD_KEY_API_NAME] && !req.query[constants.SHARD_KEY_WOPI_NAME] && process.env.DEFAULT_SHARD_KEY) {
+      if (async && !req.query[constants.SHARD_KEY_API_NAME] && process.env.DEFAULT_SHARD_KEY) {
         ctx.logger.warn(
           'convertRequest set async=false. Pass query string parameter "%s" to correctly process request in sharded cluster',
           constants.SHARD_KEY_API_NAME
@@ -494,7 +493,7 @@ function builderRequest(req, res) {
           yield* docsCoServer.addTask(queueData, constants.QUEUE_PRIORITY_LOW);
         }
         let async = typeof params.async === 'string' ? 'true' === params.async : params.async;
-        if (async && !req.query[constants.SHARD_KEY_API_NAME] && !req.query[constants.SHARD_KEY_WOPI_NAME] && process.env.DEFAULT_SHARD_KEY) {
+        if (async && !req.query[constants.SHARD_KEY_API_NAME] && process.env.DEFAULT_SHARD_KEY) {
           ctx.logger.warn(
             'builderRequest set async=false. Pass query string parameter "%s" to correctly process request in sharded cluster',
             constants.SHARD_KEY_API_NAME
@@ -652,129 +651,8 @@ function convertTo(req, res) {
     }
   });
 }
-function convertAndEdit(ctx, wopiParams, filetypeFrom, filetypeTo) {
-  return co(function* () {
-    try {
-      ctx.logger.info('convert-and-edit start');
-
-      const task = yield* taskResult.addRandomKeyTask(ctx, undefined, 'conv_', 8);
-      const docId = task.key;
-      const outputFormat = formatChecker.getFormatFromString(filetypeTo);
-      if (constants.AVS_OFFICESTUDIO_FILE_UNKNOWN === outputFormat) {
-        ctx.logger.debug('convert-and-edit unknown outputFormat %s', filetypeTo);
-        return;
-      }
-
-      const cmd = new commonDefines.InputCommand();
-      cmd.setCommand('conv');
-      cmd.setDocId(docId);
-      cmd.setUrl('dummy-url');
-      cmd.setWopiParams(wopiParams);
-      cmd.setFormat(filetypeFrom);
-      cmd.setOutputFormat(outputFormat);
-
-      let fileTo = constants.OUTPUT_NAME;
-      const outputExt = formatChecker.getStringFromFormat(outputFormat);
-      if (outputExt) {
-        fileTo += '.' + outputExt;
-      }
-
-      const queueData = new commonDefines.TaskQueueData();
-      queueData.setCtx(ctx);
-      queueData.setCmd(cmd);
-      queueData.setToFile(fileTo);
-      yield* docsCoServer.addTask(queueData, constants.QUEUE_PRIORITY_LOW);
-
-      const async = true;
-      yield* convertByCmd(ctx, cmd, async, fileTo);
-      return docId;
-    } catch (err) {
-      ctx.logger.error('convert-and-edit error:%s', err.stack);
-    } finally {
-      ctx.logger.info('convert-and-edit end');
-    }
-  });
-}
-function getConverterHtmlHandler(req, res) {
-  return co(function* () {
-    const isJson = true;
-    const ctx = new operationContext.Context();
-    try {
-      ctx.initFromRequest(req);
-      yield ctx.initTenantCache();
-      ctx.logger.info('convert-and-edit-handler start');
-      const tenTokenEnableBrowser = ctx.getCfg('services.CoAuthoring.token.enable.browser', cfgTokenEnableBrowser);
-
-      const wopiSrc = req.query['wopisrc'];
-      const access_token = req.query['access_token'];
-      const targetext = req.query['targetext'];
-      let docId = req.query['docid'];
-      ctx.setDocId(docId);
-      if (
-        !(wopiSrc && access_token && access_token && targetext && docId) ||
-        constants.AVS_OFFICESTUDIO_FILE_UNKNOWN === formatChecker.getFormatFromString(targetext)
-      ) {
-        ctx.logger.debug(
-          'convert-and-edit-handler invalid params: WOPISrc=%s; access_token=%s; targetext=%s; docId=%s',
-          wopiSrc,
-          access_token,
-          targetext,
-          docId
-        );
-        utils.fillResponse(req, res, new commonDefines.ConvertStatus(constants.CONVERT_PARAMS), isJson);
-        return;
-      }
-      const token = req.query['token'];
-      if (tenTokenEnableBrowser || token) {
-        const checkJwtRes = yield docsCoServer.checkJwt(ctx, token, commonDefines.c_oAscSecretType.Browser);
-        if (checkJwtRes.decoded) {
-          docId = checkJwtRes.decoded.docId;
-        } else {
-          ctx.logger.debug('convert-and-edit-handler invalid token %j', token);
-          utils.fillResponse(req, res, new commonDefines.ConvertStatus(constants.VKEY), isJson);
-          return;
-        }
-      }
-      ctx.setDocId(docId);
-
-      const selectRes = yield taskResult.select(ctx, docId);
-      const status = yield* getConvertStatus(ctx, docId, undefined, selectRes);
-      if (status.end && constants.NO_ERROR === status.err) {
-        const fileTo = `${docId}/${constants.OUTPUT_NAME}.${targetext}`;
-
-        const metadata = yield storage.headObject(ctx, fileTo);
-        const streamObj = yield storage.createReadStream(ctx, fileTo);
-        const putRelativeRes = yield wopiClient.putRelativeFile(
-          ctx,
-          wopiSrc,
-          access_token,
-          null,
-          streamObj.readStream,
-          metadata.ContentLength,
-          `.${targetext}`,
-          undefined,
-          true
-        );
-        if (putRelativeRes) {
-          status.setUrl(putRelativeRes.HostEditUrl);
-          status.setExtName('.' + targetext);
-        } else {
-          status.err = constants.UNKNOWN;
-        }
-      }
-      utils.fillResponse(req, res, status, isJson);
-    } catch (err) {
-      ctx.logger.error('convert-and-edit-handler error:%s', err.stack);
-      utils.fillResponse(req, res, new commonDefines.ConvertStatus(constants.UNKNOWN), isJson);
-    } finally {
-      ctx.logger.info('convert-and-edit-handler end');
-    }
-  });
-}
 exports.convertFromChanges = convertFromChanges;
 exports.convertJson = convertRequestJson;
 exports.convertXml = convertRequestXml;
 exports.convertTo = convertTo;
-exports.convertAndEdit = convertAndEdit;
-exports.getConverterHtmlHandler = getConverterHtmlHandler;
 exports.builder = builderRequest;

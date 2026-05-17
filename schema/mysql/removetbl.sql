@@ -1,4 +1,4 @@
--- USE onlyoffice;
+-- USE omnidoc;
 --
 -- Drop tables
 --

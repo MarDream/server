@@ -49,7 +49,7 @@ const co = require('co');
 const URI = require('uri-js-replace');
 const escapeStringRegexp = require('escape-string-regexp');
 const ipaddr = require('ipaddr.js');
-const getDnsCache = require('dnscache');
+const dns = require('node:dns');
 const jwt = require('jsonwebtoken');
 const NodeCache = require('node-cache');
 const ms = require('ms');
@@ -92,7 +92,128 @@ const cfgWinCa = config.util.cloneDeep(config.get('win-ca'));
 ca(cfgWinCa);
 
 const minimumIterationsByteLength = 4;
-const dnscache = getDnsCache(cfgDnsCache);
+const dnscache = createDnsCache(cfgDnsCache);
+
+function createDnsCache(conf) {
+  const ttl = parseInt(conf?.ttl, 10) || 300;
+  const cachesize = parseInt(conf?.cachesize, 10);
+  const maxEntries = isNaN(cachesize) ? 1000 : cachesize;
+  const enabled = !!conf?.enable && maxEntries > 0;
+  const cache = new Map();
+  const pendingLookups = new Map();
+
+  function normalizeOptions(options) {
+    if (typeof options === 'function' || options === undefined) {
+      return undefined;
+    }
+    if (typeof options === 'number') {
+      return options;
+    }
+    return {
+      family: options.family || 0,
+      hints: options.hints || 0,
+      all: options.all === true,
+      verbatim: options.verbatim,
+      order: options.order
+    };
+  }
+
+  function getLookupKey(hostname, options) {
+    return JSON.stringify([hostname, normalizeOptions(options)]);
+  }
+
+  function cloneLookupResult(value) {
+    if (Array.isArray(value)) {
+      return value.map(record => ({...record}));
+    }
+    return {
+      address: value.address,
+      family: value.family
+    };
+  }
+
+  function resolveFromCache(callback, value) {
+    if (Array.isArray(value)) {
+      callback(null, cloneLookupResult(value));
+    } else {
+      callback(null, value.address, value.family);
+    }
+  }
+
+  function writeCache(key, value) {
+    cache.set(key, {
+      expiresAt: Date.now() + ttl * 1000,
+      value: cloneLookupResult(value)
+    });
+    if (cache.size > maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        cache.delete(oldestKey);
+      }
+    }
+  }
+
+  function runLookup(hostname, options, callback) {
+    if (options === undefined) {
+      dns.lookup(hostname, callback);
+    } else {
+      dns.lookup(hostname, options, callback);
+    }
+  }
+
+  return {
+    lookup(hostname, options, callback) {
+      if (typeof options === 'function') {
+        callback = options;
+        options = undefined;
+      }
+
+      if (!enabled) {
+        return runLookup(hostname, options, callback);
+      }
+
+      const key = getLookupKey(hostname, options);
+      const cachedRecord = cache.get(key);
+      if (cachedRecord) {
+        if (cachedRecord.expiresAt > Date.now()) {
+          return process.nextTick(() => resolveFromCache(callback, cachedRecord.value));
+        }
+        cache.delete(key);
+      }
+
+      const pending = pendingLookups.get(key);
+      if (pending) {
+        pending.push(callback);
+        return;
+      }
+
+      pendingLookups.set(key, [callback]);
+      const finalize = (err, address, family) => {
+        const callbacks = pendingLookups.get(key) || [];
+        pendingLookups.delete(key);
+        if (!err) {
+          const value = Array.isArray(address) ? address : {address, family};
+          writeCache(key, value);
+        }
+        callbacks.forEach(cb => {
+          if (err) {
+            cb(err);
+          } else if (Array.isArray(address)) {
+            cb(null, cloneLookupResult(address));
+          } else {
+            cb(null, address, family);
+          }
+        });
+      };
+
+      try {
+        runLookup(hostname, options, finalize);
+      } catch (err) {
+        finalize(err);
+      }
+    }
+  };
+}
 
 //https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/BigInt#use_within_json
 BigInt.prototype.toJSON = function () {
@@ -460,8 +581,6 @@ async function postRequestPromise(ctx, uri, postData, postDataStream, postDataSi
     //If no Content-Length is set, data will automatically be encoded in HTTP Chunked transfer encoding,
     //so that server knows when the data ends. The Transfer-Encoding: chunked header is added.
     //https://nodejs.org/api/http.html#requestwritechunk-encoding-callback
-    //issue with Transfer-Encoding: chunked wopi and sharepoint 2019
-    //https://community.alteryx.com/t5/Dev-Space/Download-Tool-amp-Microsoft-SharePoint-Chunked-Request-Error/td-p/735824
     headers['Content-Length'] = postDataSize;
   }
 
@@ -909,26 +1028,18 @@ exports.getDomainByRequest = getDomainByRequest;
 function getShardKeyByConnection(ctx, conn) {
   return conn?.handshake?.query?.[constants.SHARD_KEY_API_NAME];
 }
-function getWopiSrcByConnection(ctx, conn) {
-  return conn?.handshake?.query?.[constants.SHARD_KEY_WOPI_NAME];
-}
 function getSessionIdByConnection(ctx, conn) {
   return conn?.handshake?.query?.[constants.USER_SESSION_ID_NAME];
 }
 function getShardKeyByRequest(ctx, req) {
   return req.query?.[constants.SHARD_KEY_API_NAME];
 }
-function getWopiSrcByRequest(ctx, req) {
-  return req.query?.[constants.SHARD_KEY_WOPI_NAME];
-}
 function getSessionIdByRequest(ctx, req) {
   return req.query?.[constants.USER_SESSION_ID_NAME];
 }
 exports.getShardKeyByConnection = getShardKeyByConnection;
-exports.getWopiSrcByConnection = getWopiSrcByConnection;
 exports.getSessionIdByConnection = getSessionIdByConnection;
 exports.getShardKeyByRequest = getShardKeyByRequest;
-exports.getWopiSrcByRequest = getWopiSrcByRequest;
 exports.getSessionIdByRequest = getSessionIdByRequest;
 
 /**
@@ -970,8 +1081,8 @@ function stream2Buffer(stream) {
   });
 }
 exports.stream2Buffer = stream2Buffer;
-function changeOnlyOfficeUrl(inputUrl, strPath, optFilename) {
-  //onlyoffice file server expects url end with file extension
+function changeOmnidocUrl(inputUrl, strPath, optFilename) {
+  //omnidoc file server expects url end with file extension
   if (-1 == inputUrl.indexOf('?')) {
     inputUrl += '?';
   } else {
@@ -979,7 +1090,7 @@ function changeOnlyOfficeUrl(inputUrl, strPath, optFilename) {
   }
   return inputUrl + constants.ONLY_OFFICE_URL_PARAM + '=' + constants.OUTPUT_NAME + path.extname(optFilename || strPath);
 }
-exports.changeOnlyOfficeUrl = changeOnlyOfficeUrl;
+exports.changeOmnidocUrl = changeOmnidocUrl;
 /**
  * Pipe streams for HTTP responses, swallowing client abort errors.
  * @param {NodeJS.ReadableStream} from - source stream

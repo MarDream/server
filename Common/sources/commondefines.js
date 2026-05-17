@@ -39,7 +39,6 @@ function InputCommand(data, copyExplicit) {
   //must be set explicitly to prevent vulnerability(downloadAs(with url) creates request to integrator with authorization)
   this['withAuthorization'] = undefined; //bool
   this['externalChangeInfo'] = undefined; //zero DB changes case: set password, undo all changes
-  this['wopiParams'] = undefined;
   this['builderParams'] = undefined;
   this['userconnectiondocid'] = undefined;
   if (data) {
@@ -112,7 +111,6 @@ function InputCommand(data, copyExplicit) {
     if (copyExplicit) {
       this['withAuthorization'] = data['withAuthorization'];
       this['externalChangeInfo'] = data['externalChangeInfo'];
-      this['wopiParams'] = data['wopiParams'];
       this['builderParams'] = data['builderParams'];
       this['userconnectiondocid'] = data['userconnectiondocid'];
       this['originformat'] = data['originformat'];
@@ -481,12 +479,6 @@ InputCommand.prototype = {
   },
   setBuilderParams(data) {
     this['builderParams'] = data;
-  },
-  getWopiParams() {
-    return this['wopiParams'];
-  },
-  setWopiParams(data) {
-    this['wopiParams'] = data;
   },
   getConvertToOrigin() {
     return this['convertToOrigin'];

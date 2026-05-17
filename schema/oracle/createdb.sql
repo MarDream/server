@@ -1,6 +1,6 @@
 
 -- Oracle uses users as namespaces for tables creation.
--- In "onlyoffice.table_name", "onlyoffice" is a user name, and table_name exists only within this namespace.
+-- In "omnidoc.table_name", "omnidoc" is a user name, and table_name exists only within this namespace.
 
 -- ----------------------------
 -- Table structure for doc_changes

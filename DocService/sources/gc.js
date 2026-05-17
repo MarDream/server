@@ -85,17 +85,14 @@ const checkFileExpire = function (expireSeconds) {
           const tenant = expired[i].tenant;
           const docId = expired[i].id;
           const shardKey = sqlBase.DocumentAdditional.prototype.getShardKey(expired[i].additional);
-          const wopiSrc = sqlBase.DocumentAdditional.prototype.getWopiSrc(expired[i].additional);
-
           try {
             if (currentTenant !== tenant) {
-              ctx.init(tenant, docId, ctx.userId, shardKey, wopiSrc);
+              ctx.init(tenant, docId, ctx.userId, shardKey);
               yield ctx.initTenantCache();
               currentTenant = tenant;
             } else {
               ctx.setDocId(docId);
               ctx.setShardKey(shardKey);
-              ctx.setWopiSrc(wopiSrc);
             }
 
             //todo tenant

@@ -44,13 +44,11 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const bodyParser = require('body-parser');
-const multer = require('multer');
 const apicache = require('apicache');
 const docsCoServer = require('./DocsCoServer');
 const canvasService = require('./canvasservice');
 const converterService = require('./converterservice');
 const fileUploaderService = require('./fileuploaderservice');
-const wopiClient = require('./wopiClient');
 const constants = require('./../../Common/sources/constants');
 const utils = require('./../../Common/sources/utils');
 const commonDefines = require('./../../Common/sources/commondefines');
@@ -63,14 +61,10 @@ const ms = require('ms');
 const aiProxyHandler = require('./ai/aiProxyHandler');
 const runtimeConfigManager = require('./../../Common/sources/runtimeConfigManager');
 
-const cfgWopiEnable = config.get('wopi.enable');
-const cfgWopiDummyEnable = config.get('wopi.dummy.enable');
-const cfgHtmlTemplate = config.get('wopi.htmlTemplate');
 const cfgTokenEnableBrowser = config.get('services.CoAuthoring.token.enable.browser');
 const cfgTokenEnableRequestInbox = config.get('services.CoAuthoring.token.enable.request.inbox');
 const cfgTokenEnableRequestOutbox = config.get('services.CoAuthoring.token.enable.request.outbox');
 const cfgLicenseFile = config.get('license.license_file');
-const cfgDownloadMaxBytes = config.get('FileConverter.converter.maxDownloadBytes');
 
 // if (false) {
 // 	var cluster = require('cluster');
@@ -107,9 +101,6 @@ if (process.env.NODE_ENV.startsWith('development-')) {
   );
 }
 
-//path.resolve uses __dirname by default(unexpected path in pkg)
-app.set('views', path.resolve(process.cwd(), cfgHtmlTemplate));
-app.set('view engine', 'ejs');
 const server = http.createServer(app);
 
 let licenseInfo, licenseOriginal, updatePluginsTime, userPlugins;
@@ -217,9 +208,6 @@ docsCoServer.install(server, app, () => {
       return true;
     }
   });
-  const urleEcodedParser = bodyParser.urlencoded({extended: false});
-  const forms = multer();
-
   app.get('/coauthoring/CommandService.ashx', utils.checkClientIp, rawFileParser, docsCoServer.commandFromServer);
   app.post('/coauthoring/CommandService.ashx', utils.checkClientIp, rawFileParser, docsCoServer.commandFromServer);
   app.post('/command', utils.checkClientIp, rawFileParser, docsCoServer.commandFromServer);
@@ -280,73 +268,6 @@ docsCoServer.install(server, app, () => {
   app.delete('/internal/cluster/pre-stop', utils.checkClientIp, docsCoServer.preStop);
 
   app.get('/internal/connections/edit', docsCoServer.getEditorConnectionsCount);
-
-  function checkWopiEnable(req, res, next) {
-    //todo may be move code into wopiClient or wopiClient.discovery...
-    const ctx = new operationContext.Context();
-    ctx.initFromRequest(req);
-    ctx
-      .initTenantCache()
-      .then(() => {
-        const tenWopiEnable = ctx.getCfg('wopi.enable', cfgWopiEnable);
-        if (tenWopiEnable) {
-          next();
-        } else {
-          res.sendStatus(404);
-        }
-      })
-      .catch(err => {
-        ctx.logger.error('checkWopiEnable error: %s', err.stack);
-        res.sendStatus(404);
-      });
-  }
-  function checkWopiDummyEnable(req, res, next) {
-    //todo may be move code into wopiClient or wopiClient.discovery...
-    const ctx = new operationContext.Context();
-    ctx.initFromRequest(req);
-    ctx
-      .initTenantCache()
-      .then(() => {
-        const tenWopiEnable = ctx.getCfg('wopi.enable', cfgWopiEnable);
-        const tenWopiDummyEnable = ctx.getCfg('wopi.dummy.enable', cfgWopiDummyEnable);
-        if (tenWopiEnable && tenWopiDummyEnable) {
-          next();
-        } else {
-          res.sendStatus(404);
-        }
-      })
-      .catch(err => {
-        ctx.logger.error('checkWopiDummyEnable error: %s', err.stack);
-        res.sendStatus(404);
-      });
-  }
-  //todo dest
-  const fileForms = multer({limits: {fieldSize: cfgDownloadMaxBytes}});
-  app.get('/hosting/discovery', checkWopiEnable, utils.checkClientIp, wopiClient.discovery);
-  app.get('/hosting/capabilities', checkWopiEnable, utils.checkClientIp, wopiClient.collaboraCapabilities);
-  app.post('/lool/convert-to/:format?', checkWopiEnable, utils.checkClientIp, urleEcodedParser, fileForms.any(), converterService.convertTo);
-  app.post('/cool/convert-to/:format?', checkWopiEnable, utils.checkClientIp, urleEcodedParser, fileForms.any(), converterService.convertTo);
-  app.post(
-    '/hosting/wopi/:documentType/:mode',
-    checkWopiEnable,
-    urleEcodedParser,
-    forms.none(),
-    utils.lowercaseQueryString,
-    wopiClient.getEditorHtml
-  );
-  app.post(
-    '/hosting/wopi/convert-and-edit/:ext/:targetext',
-    checkWopiEnable,
-    urleEcodedParser,
-    forms.none(),
-    utils.lowercaseQueryString,
-    wopiClient.getConverterHtml
-  );
-  app.get('/hosting/wopi/convert-and-edit-handler', checkWopiEnable, utils.lowercaseQueryString, converterService.getConverterHtmlHandler);
-  app.get('/wopi/files/:docid', apicache.middleware('5 minutes'), checkWopiDummyEnable, utils.lowercaseQueryString, wopiClient.dummyCheckFileInfo);
-  app.post('/wopi/files/:docid', checkWopiDummyEnable, wopiClient.dummyOk);
-  app.get('/wopi/files/:docid/contents', apicache.middleware('5 minutes'), checkWopiDummyEnable, wopiClient.dummyGetFile);
-  app.post('/wopi/files/:docid/contents', checkWopiDummyEnable, wopiClient.dummyOk);
 
   app.use('/ai-proxy', rawFileParser, aiProxyHandler.proxyRequest);
 

@@ -1,8 +1,8 @@
 --
--- Create schema onlyoffice
+-- Create schema omnidoc
 --
 
--- CREATE DATABASE onlyoffice ENCODING = 'UTF8' CONNECTION LIMIT = -1;
+-- CREATE DATABASE omnidoc ENCODING = 'UTF8' CONNECTION LIMIT = -1;
 
 -- ----------------------------
 -- Table structure for doc_changes

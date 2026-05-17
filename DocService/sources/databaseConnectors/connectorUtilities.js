@@ -211,23 +211,6 @@ DocumentAdditional.prototype.getShardKey = function (str) {
   return res;
 };
 
-DocumentAdditional.prototype.setWopiSrc = function (wopiSrc) {
-  const additional = new DocumentAdditional();
-  additional.data.push({wopiSrc});
-  return additional.toSQLInsert();
-};
-DocumentAdditional.prototype.getWopiSrc = function (str) {
-  let res;
-  const val = new DocumentAdditional();
-  val.fromString(str);
-  val.data.forEach(elem => {
-    if (elem.wopiSrc) {
-      res = elem.wopiSrc;
-    }
-  });
-  return res;
-};
-
 module.exports = {
   UserCallback,
   DocumentPassword,

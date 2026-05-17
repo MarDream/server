@@ -96,7 +96,7 @@ const taskResult = require('./taskresult');
 const gc = require('./gc');
 const shutdown = require('./shutdown');
 const pubsubService = require('./pubsubRabbitMQ');
-const wopiClient = require('./wopiClient');
+
 const queueService = require('./../../Common/sources/taskqueueRabbitMQ');
 const operationContext = require('./../../Common/sources/operationContext');
 const tenantManager = require('./../../Common/sources/tenantManager');
@@ -148,7 +148,7 @@ const cfgTypesUpload = config.get('services.CoAuthoring.utils.limits_image_types
 const cfgForceSaveUsingButtonWithoutChanges = config.get('services.CoAuthoring.server.forceSaveUsingButtonWithoutChanges');
 //todo tenant
 const cfgExpDocumentsCron = config.get('services.CoAuthoring.expire.documentsCron');
-const cfgRefreshLockInterval = ms(config.get('wopi.refreshLockInterval'));
+
 const cfgSocketIoConnection = config.util.cloneDeep(config.get('services.CoAuthoring.socketio.connection'));
 const cfgTableResult = config.get('services.CoAuthoring.sql.tableResult');
 const cfgTableChanges = config.get('services.CoAuthoring.sql.tableChanges');
@@ -813,20 +813,18 @@ function parseUrl(ctx, callbackUrl) {
 async function getCallback(ctx, id, opt_userIndex) {
   let callbackUrl = null;
   let baseUrl = null;
-  let wopiParams = null;
   const selectRes = await taskResult.select(ctx, id);
   if (selectRes.length > 0) {
     const row = selectRes[0];
     if (row.callback) {
       callbackUrl = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, row.callback, opt_userIndex);
-      wopiParams = wopiClient.parseWopiCallback(ctx, callbackUrl, row.callback);
     }
     if (row.baseurl) {
       baseUrl = row.baseurl;
     }
   }
   if (null != callbackUrl && null != baseUrl) {
-    return {server: parseUrl(ctx, callbackUrl), baseUrl, wopiParams};
+    return {server: parseUrl(ctx, callbackUrl), baseUrl};
   } else {
     return null;
   }
@@ -1226,34 +1224,6 @@ async function saveRelativeFromChanges(ctx, conn, responseKey, data) {
   }
 }
 
-async function startWopiRPC(ctx, docId, userId, userIdOriginal, data) {
-  let res;
-  const selectRes = await taskResult.select(ctx, docId);
-  const row = selectRes.length > 0 ? selectRes[0] : null;
-  if (row) {
-    if (row.callback) {
-      const userIndex = utils.getIndexFromUserId(userId, userIdOriginal);
-      const uri = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, row.callback, userIndex);
-      const wopiParams = wopiClient.parseWopiCallback(ctx, uri, row.callback);
-      if (wopiParams) {
-        switch (data.type) {
-          case 'wopi_RenameFile':
-            res = await wopiClient.renameFile(ctx, wopiParams, data.name);
-            //publish for coeditors
-            if (res?.Name) {
-              const meta = {title: res.Name};
-              await publish(ctx, {type: commonDefines.c_oPublishType.meta, ctx, docId, meta});
-            }
-            break;
-          case 'wopi_RefreshFile':
-            res = await wopiClient.refreshFile(ctx, wopiParams, row.baseurl);
-            break;
-        }
-      }
-    }
-  }
-  return res;
-}
 function* startRPC(ctx, conn, responseKey, data) {
   const docId = conn.docId;
   ctx.logger.debug('startRPC start responseKey:%s , %j', responseKey, data);
@@ -1289,12 +1259,6 @@ function* startRPC(ctx, conn, responseKey, data) {
     }
     case 'saveRelativeFromChanges': {
       yield saveRelativeFromChanges(ctx, conn, responseKey, data);
-      break;
-    }
-    case 'wopi_RenameFile':
-    case 'wopi_RefreshFile': {
-      const res = yield startWopiRPC(ctx, conn.docId, conn.user.id, conn.user.idOriginal, data);
-      sendDataRpc(ctx, conn, responseKey, res);
       break;
     }
     case 'pathurls': {
@@ -1360,10 +1324,6 @@ async function sendStatusDocument(ctx, docId, bChangeBase, opt_userAction, opt_u
       opt_callback = getRes.server;
       if (!opt_baseUrl) {
         opt_baseUrl = getRes.baseUrl;
-      }
-      if (getRes.wopiParams) {
-        ctx.logger.debug('sendStatusDocument wopi stub');
-        return opt_callback;
       }
     }
   }
@@ -1502,7 +1462,7 @@ function* bindEvents(ctx, docId, callback, baseUrl, opt_userAction, opt_userData
   let oCallbackUrl;
   if (!callback) {
     const getRes = yield getCallback(ctx, docId);
-    if (getRes && !getRes.wopiParams) {
+    if (getRes) {
       oCallbackUrl = getRes.server;
       bChangeBase = c_oAscChangeBase.Delete;
     }
@@ -1523,18 +1483,7 @@ function* bindEvents(ctx, docId, callback, baseUrl, opt_userAction, opt_userData
   }
   return null;
 }
-const unlockWopiDoc = co.wrap(function* (ctx, docId, opt_userIndex) {
-  //wopi unlock
-  const getRes = yield getCallback(ctx, docId, opt_userIndex);
-  if (getRes && getRes.wopiParams && getRes.wopiParams.userAuth && 'view' !== getRes.wopiParams.userAuth.mode) {
-    const unlockRes = yield wopiClient.unlock(ctx, getRes.wopiParams);
-    const unlockInfo = wopiClient.getWopiUnlockMarker(getRes.wopiParams);
-    if (unlockInfo && unlockRes) {
-      yield canvasService.commandOpenStartPromise(ctx, docId, undefined, unlockInfo);
-    }
-  }
-});
-function* cleanDocumentOnExit(ctx, docId, deleteChanges, opt_userIndex) {
+function* cleanDocumentOnExit(ctx, docId, deleteChanges, _opt_userIndex) {
   const tenForgottenFiles = ctx.getCfg('services.CoAuthoring.server.forgottenfiles', cfgForgottenFiles);
 
   //clean redis (redisKeyPresenceSet and redisKeyPresenceHash removed with last element)
@@ -1549,7 +1498,6 @@ function* cleanDocumentOnExit(ctx, docId, deleteChanges, opt_userIndex) {
     //delete forgotten after successful send on callbackUrl
     yield storage.deletePath(ctx, docId, tenForgottenFiles);
   }
-  yield unlockWopiDoc(ctx, docId, opt_userIndex);
 }
 function* cleanDocumentOnExitNoChanges(ctx, docId, opt_userId, opt_userIndex, opt_forceClose, opt_deleteChanges) {
   const userAction = opt_userId ? new commonDefines.OutputAction(commonDefines.c_oAscUserAction.Out, opt_userId) : null;
@@ -1781,7 +1729,6 @@ exports.getIsPreStop = getIsPreStop;
 exports.hasChanges = hasChanges;
 exports.cleanDocumentOnExitPromise = co.wrap(cleanDocumentOnExit);
 exports.cleanDocumentOnExitNoChangesPromise = co.wrap(cleanDocumentOnExitNoChanges);
-exports.unlockWopiDoc = unlockWopiDoc;
 exports.setForceSave = setForceSave;
 exports.startForceSave = startForceSave;
 exports.resetForceSaveAfterChanges = resetForceSaveAfterChanges;
@@ -2578,75 +2525,13 @@ exports.install = function (server, app, callbackFunction) {
   }
   function isEditMode(permissions, mode) {
     //like this.api.asc_setViewMode(!this.appOptions.isEdit && !this.appOptions.isRestrictedEdit);
-    //https://github.com/ONLYOFFICE/web-apps/blob/4a7879b4f88f315fe94d9f7d97c0ed8aa9f82221/apps/documenteditor/main/app/controller/Main.js#L1743
+    //https://github.com/OMNIDOC/web-apps/blob/4a7879b4f88f315fe94d9f7d97c0ed8aa9f82221/apps/documenteditor/main/app/controller/Main.js#L1743
     //todo permissions in embed editor
-    //https://github.com/ONLYOFFICE/web-apps/blob/72b8350c71e7b314b63b8eec675e76156bb4a2e4/apps/documenteditor/forms/app/controller/ApplicationController.js#L627
+    //https://github.com/OMNIDOC/web-apps/blob/72b8350c71e7b314b63b8eec675e76156bb4a2e4/apps/documenteditor/forms/app/controller/ApplicationController.js#L627
     return (
       (!mode || mode !== 'view') &&
       (!permissions || permissions.edit !== false || permissions.review === true || permissions.comment === true || permissions.fillForms === true)
     );
-  }
-  function fillDataFromWopiJwt(decoded, data) {
-    const res = true;
-    const openCmd = data.openCmd;
-
-    if (decoded.key) {
-      data.docid = decoded.key;
-    }
-    if (decoded.userAuth) {
-      data.documentCallbackUrl = JSON.stringify(decoded.userAuth);
-      data.mode = decoded.userAuth.mode;
-      data.forcedViewMode = decoded.userAuth.forcedViewMode;
-    }
-    if (decoded.queryParams) {
-      const queryParams = decoded.queryParams;
-      data.lang = queryParams.lang || queryParams.ui || constants.TEMPLATES_DEFAULT_LOCALE;
-    }
-    if (wopiClient.isWopiJwtToken(decoded)) {
-      const fileInfo = decoded.fileInfo;
-      const queryParams = decoded.queryParams;
-      if (openCmd) {
-        openCmd.format = wopiClient.getFileTypeByInfo(fileInfo);
-        openCmd.title = fileInfo.BreadcrumbDocName || fileInfo.BaseFileName;
-      }
-      const name = fileInfo.IsAnonymousUser ? '' : fileInfo.UserFriendlyName;
-      if (name) {
-        data.user.username = name;
-        data.denyChangeName = true;
-      }
-      if (null != fileInfo.UserId) {
-        data.user.id = fileInfo.UserId;
-        if (openCmd) {
-          openCmd.userid = fileInfo.UserId;
-        }
-      }
-      const permissionsEdit = !fileInfo.ReadOnly && !fileInfo.UserCanOnlyComment && fileInfo.UserCanWrite && queryParams?.formsubmit !== '1';
-      const permissionsReview =
-        fileInfo.UserCanOnlyComment || fileInfo.SupportsReviewing === false
-          ? false
-          : fileInfo.UserCanReview === false
-            ? false
-            : fileInfo.UserCanReview;
-      const permissionsComment = permissionsEdit || !!fileInfo.UserCanOnlyComment;
-      const permissionsFillForm = permissionsEdit || queryParams?.formsubmit === '1';
-      const permissions = {
-        edit: permissionsEdit,
-        review: permissionsReview,
-        comment: permissionsComment,
-        copy: fileInfo.CopyPasteRestrictions !== 'CurrentDocumentOnly' && fileInfo.CopyPasteRestrictions !== 'BlockAll',
-        print: !fileInfo.DisablePrint && !fileInfo.HidePrintOption,
-        chat: queryParams?.dchat !== '1',
-        fillForms: permissionsFillForm
-      };
-      //todo (review: undefined)
-      // res = isDeepStrictEqual(data.permissions, permissions);
-      if (!data.permissions) {
-        data.permissions = {};
-      }
-      //not '=' because if it jwt from previous version, we must use values from data
-      Object.assign(data.permissions, permissions);
-    }
-    return res;
   }
   function validateAuthToken(data, decoded) {
     let res = '';
@@ -2767,7 +2652,7 @@ exports.install = function (server, app, callbackFunction) {
     }
 
     //todo make required fields
-    if (decoded.url || decoded.payload || (decoded.key && !wopiClient.isWopiJwtToken(decoded))) {
+    if (decoded.url || decoded.payload || decoded.key) {
       ctx.logger.warn('fillDataFromJwt token has invalid format');
       res = false;
     }
@@ -2817,10 +2702,7 @@ exports.install = function (server, app, callbackFunction) {
           isDecoded = true;
           const decoded = checkJwtRes.decoded;
           let fillDataFromJwtRes = false;
-          if (wopiClient.isWopiJwtToken(decoded)) {
-            //wopi
-            fillDataFromJwtRes = fillDataFromWopiJwt(decoded, data);
-          } else if (decoded.editorConfig && undefined !== decoded.editorConfig.ds_sessionTimeConnect) {
+          if (decoded.editorConfig && undefined !== decoded.editorConfig.ds_sessionTimeConnect) {
             //reconnection
             fillDataFromJwtRes = fillDataFromJwt(ctx, decoded, data);
           } else if (decoded.version) {
@@ -2860,15 +2742,7 @@ exports.install = function (server, app, callbackFunction) {
       const docId = data.docid;
       const user = data.user;
 
-      let wopiParams = null,
-        wopiParamsFull = null,
-        openedAtStr;
-      if (data.documentCallbackUrl) {
-        wopiParams = wopiClient.parseWopiCallback(ctx, data.documentCallbackUrl);
-        if (wopiParams && wopiParams.userAuth) {
-          conn.access_token_ttl = wopiParams.userAuth.access_token_ttl;
-        }
-      }
+      let openedAtStr;
       let cmd = null;
       if (data.openCmd) {
         cmd = new commonDefines.InputCommand(data.openCmd);
@@ -2880,18 +2754,6 @@ exports.install = function (server, app, callbackFunction) {
       //todo minimize select calls on opening
       const result = yield taskResult.select(ctx, docId);
       const resultRow = result.length > 0 ? result[0] : null;
-      if (wopiParams) {
-        if (resultRow && resultRow.callback) {
-          wopiParamsFull = wopiClient.parseWopiCallback(ctx, data.documentCallbackUrl, resultRow.callback);
-          cmd?.setWopiParams(wopiParamsFull);
-        }
-        if (!wopiParamsFull || !wopiParamsFull.userAuth || !wopiParamsFull.commonInfo) {
-          ctx.logger.warn('invalid wopi callback (maybe postgres<9.5) %j', wopiParams);
-          sendDataDisconnectReason(ctx, conn, constants.DROP_CODE, constants.DROP_REASON);
-          conn.disconnect(true);
-          return;
-        }
-      }
       //get user index
       const bIsRestore = null != data.sessionId;
       let upsertRes = null;
@@ -2900,7 +2762,7 @@ exports.install = function (server, app, callbackFunction) {
         // If we restore, we also restore the index
         curIndexUser = user.indexUser;
       } else {
-        if (data.documentCallbackUrl && !wopiParams) {
+        if (data.documentCallbackUrl) {
           documentCallback = url.parse(data.documentCallbackUrl);
           const filterStatus = yield* utils.checkHostFilter(ctx, documentCallback.hostname);
           if (0 !== filterStatus) {
@@ -2921,8 +2783,8 @@ exports.install = function (server, app, callbackFunction) {
         curIndexUser = upsertRes.insertId;
         //todo update additional in commandOpenStartPromise
         if (
-          (upsertRes.isInsert || (wopiParams && 2 === curIndexUser)) &&
-          (undefined !== data.timezoneOffset || data.headingsColor || ctx.shardKey || ctx.wopiSrc)
+          upsertRes.isInsert &&
+          (undefined !== data.timezoneOffset || data.headingsColor || ctx.shardKey)
         ) {
           //todo insert in commandOpenStartPromise. insert here for database compatibility
           if (false === canvasService.hasAdditionalCol) {
@@ -2940,9 +2802,6 @@ exports.install = function (server, app, callbackFunction) {
             }
             if (ctx.shardKey) {
               task.additional += sqlBase.DocumentAdditional.prototype.setShardKey(ctx.shardKey);
-            }
-            if (ctx.wopiSrc) {
-              task.additional += sqlBase.DocumentAdditional.prototype.setWopiSrc(ctx.wopiSrc);
             }
             yield taskResult.update(ctx, task);
           } else {
@@ -3136,21 +2995,7 @@ exports.install = function (server, app, callbackFunction) {
               const arrayBlocks = data['block'];
               const getLockRes = yield getLock(ctx, conn, data, true);
               if (arrayBlocks && (0 === arrayBlocks.length || getLockRes)) {
-                let wopiLockRes = true;
-                if (wopiParamsFull) {
-                  wopiLockRes = yield wopiClient.lock(
-                    ctx,
-                    'LOCK',
-                    wopiParamsFull.commonInfo.lockId,
-                    wopiParamsFull.commonInfo.fileInfo,
-                    wopiParamsFull.userAuth
-                  );
-                }
-                if (!wopiLockRes.error) {
-                  yield* authRestore(ctx, conn, data.sessionId);
-                } else {
-                  yield* sendFileErrorAuth(ctx, conn, data.sessionId, 'Restore error. Wopi lock error.', constants.RESTORE_CODE, true);
-                }
+                yield* authRestore(ctx, conn, data.sessionId);
               } else {
                 yield* sendFileErrorAuth(ctx, conn, data.sessionId, 'Restore error. Locks not checked.', constants.RESTORE_CODE, true);
               }
@@ -3169,12 +3014,6 @@ exports.install = function (server, app, callbackFunction) {
         const openedAt = openedAtStr ? sqlBase.DocumentAdditional.prototype.getOpenedAt(openedAtStr) : canvasService.getOpenedAt(resultRow);
         const endAuthRes = yield* endAuth(ctx, conn, false, documentCallback, openedAt);
         if (endAuthRes && cmd) {
-          //todo to allow forcesave TemplateSource after convertion(move to better place)
-          if (wopiParamsFull?.commonInfo?.fileInfo?.TemplateSource) {
-            const newChangesLastDate = new Date();
-            newChangesLastDate.setMilliseconds(0); //remove milliseconds avoid issues with MySQL datetime rounding
-            cmd.setExternalChangeInfo(getExternalChangeInfo(conn.user, newChangesLastDate.getTime(), conn.lang));
-          }
           yield canvasService.openDocument(ctx, conn, cmd, upsertRes, bIsRestore);
         }
       }
@@ -4139,7 +3978,6 @@ exports.install = function (server, app, callbackFunction) {
           case commonDefines.c_oPublishType.shutdown:
             //flag prevent new socket connections and receive data from exist connections
             shutdownFlag = data.status;
-            wopiClient.setIsShutdown(shutdownFlag);
             ctx.logger.warn('start shutdown:%s', shutdownFlag);
             if (shutdownFlag) {
               ctx.logger.warn('active connections: %d', connections.length);
@@ -4250,11 +4088,9 @@ exports.install = function (server, app, callbackFunction) {
           if (!tenant) {
             tenant = tenants[ctx.tenant] = {countEditByShard: 0, countLiveViewByShard: 0, countViewByShard: 0};
           }
-          //wopi access_token_ttl;
-          if (tenExpSessionAbsolute > 0 || conn.access_token_ttl) {
+          if (tenExpSessionAbsolute > 0) {
             if (
-              ((tenExpSessionAbsolute > 0 && maxMs - conn.sessionTimeConnect > tenExpSessionAbsolute) ||
-                (conn.access_token_ttl && maxMs > conn.access_token_ttl)) &&
+              maxMs - conn.sessionTimeConnect > tenExpSessionAbsolute &&
               !conn.sessionIsSendWarning
             ) {
               conn.sessionIsSendWarning = true;
@@ -4337,45 +4173,6 @@ exports.install = function (server, app, callbackFunction) {
     });
   }
   setTimeout(expireDoc, expDocumentsStep);
-  function refreshWopiLock() {
-    return co(function* () {
-      const ctx = new operationContext.Context();
-      try {
-        ctx.logger.info('refreshWopiLock start');
-        const docIds = new Map();
-        for (let i = 0; i < connections.length; ++i) {
-          const conn = connections[i];
-          ctx.initFromConnection(conn);
-          //todo group by tenant
-          yield ctx.initTenantCache();
-          const docId = conn.docId;
-          if ((conn.user && conn.user.view) || docIds.has(docId)) {
-            continue;
-          }
-          docIds.set(docId, 1);
-          if (undefined === conn.access_token_ttl) {
-            continue;
-          }
-          const selectRes = yield taskResult.select(ctx, docId);
-          if (selectRes.length > 0 && selectRes[0] && selectRes[0].callback) {
-            const callback = selectRes[0].callback;
-            const callbackUrl = sqlBase.UserCallback.prototype.getCallbackByUserIndex(ctx, callback);
-            const wopiParams = wopiClient.parseWopiCallback(ctx, callbackUrl, callback);
-            if (wopiParams && wopiParams.commonInfo) {
-              yield wopiClient.lock(ctx, 'REFRESH_LOCK', wopiParams.commonInfo.lockId, wopiParams.commonInfo.fileInfo, wopiParams.userAuth);
-            }
-          }
-        }
-        ctx.initDefault();
-        ctx.logger.info('refreshWopiLock end');
-      } catch (err) {
-        ctx.logger.error('refreshWopiLock error:%s', err.stack);
-      } finally {
-        setTimeout(refreshWopiLock, cfgRefreshLockInterval);
-      }
-    });
-  }
-  setTimeout(refreshWopiLock, cfgRefreshLockInterval);
 
   pubsub = new pubsubService();
   pubsub.on('message', pubsubOnMessage);
@@ -4716,7 +4513,7 @@ exports.commandFromServer = function (req, res) {
       output.key = params.key;
       output.error = validateInputParams(ctx, authRes, params);
       if (output.error === commonDefines.c_oAscServerCommandErrors.NoError) {
-        if (params.key && !req.query[constants.SHARD_KEY_API_NAME] && !req.query[constants.SHARD_KEY_WOPI_NAME] && process.env.DEFAULT_SHARD_KEY) {
+        if (params.key && !req.query[constants.SHARD_KEY_API_NAME] && process.env.DEFAULT_SHARD_KEY) {
           postRes = yield proxyCommand(ctx, req, params);
         } else {
           ctx.logger.debug('commandFromServer: c = %s', params.c);
